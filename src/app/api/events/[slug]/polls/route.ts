@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { pollOptions, polls } from "@/db/schema";
 import { requireWriteAccess } from "@/lib/api-helpers";
+import { publishRoomUpdate } from "@/lib/room-events";
 
 export async function POST(
   req: Request,
@@ -89,5 +90,6 @@ export async function POST(
     });
   });
 
+  publishRoomUpdate(auth.ctx.event.slug, "poll_updated");
   return NextResponse.json({ id: pollId }, { status: 201 });
 }

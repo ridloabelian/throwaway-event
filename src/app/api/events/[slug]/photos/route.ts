@@ -6,6 +6,7 @@ import { getDb } from "@/db";
 import { photos } from "@/db/schema";
 import { requireWriteAccess } from "@/lib/api-helpers";
 import { resolveSafePhotoPath } from "@/lib/paths";
+import { publishRoomUpdate } from "@/lib/room-events";
 
 const ALLOWED_MIME_EXTENSIONS: Record<string, string> = {
   "image/jpeg": "jpg",
@@ -87,6 +88,7 @@ export async function POST(
     })
     .run();
 
+  publishRoomUpdate(auth.ctx.event.slug, "photo_updated");
   return NextResponse.json(
     {
       id: photoId,

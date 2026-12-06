@@ -6,23 +6,26 @@ Built to run **100% locally** out of the box using Next.js (App Router, TypeScri
 
 ---
 
-## Key Features (v0.1 MVP)
+## Key Features (v0.2)
 
 1. **60-Second Event Spin-Up**
    - Create a private event room with a title, location/note, start & end dates, optional room PIN, configurable expiry window (`1`–`30` days post-event), and a **"No Social Posting / Offline Pact"** toggle.
    - Generates an unguessable room slug (`/e/[slug]`) plus a one-time **Host Passkey** (`XXXX-XXXX`) for reclaiming host powers from another device.
 
-2. **Zero-Signup Attendee Identity**
+2. **Zero-Signup Attendee Identity & Local QR Sharing**
    - Guests enter just their **first name** (plus the shared PIN if enabled).
    - Sessions are stored in lightweight, event-scoped `HttpOnly` cookies signed with HMAC-SHA256 (`te_session_<slug>`).
+   - Built-in **QR & Share** modal generates invite QR codes 100% locally in the browser (`qrcode`) with one-click PNG download and no external QR API calls.
 
-3. **4 Essential Micro-Modules**
-   - **Live Itinerary**: Day-grouped timeline with map links and one-tap `"I'm in"` / `"Maybe"` RSVPs.
+3. **4 Real-Time Micro-Modules + Calendar Export**
+   - **Live Itinerary**: Day-grouped timeline with map links, one-tap `"I'm in"` / `"Maybe"` RSVPs, and **RFC 5545 `.ics` calendar export** (full trip or individual stop).
    - **Quick Polls**: Single-choice or multi-select group voting with live percentage bars and voter attribution.
    - **Split-the-Tab**: Exact integer-cent expense logging (`splitAmountEvenly`) and minimal transfer settlement math (`"Alex pays Sam $18"`) powered by optimal zero-sum subset partitioning.
    - **Private Disappearing Photo Wall**: Local image uploads with a prominent **"Cameras Down / Private Room"** manifesto and a **1-click Host ZIP archive download** (`/api/events/[slug]/photos/archive`) before automatic wipe.
+   - **Live Sync (SSE)**: Changes to itinerary stops, RSVPs, polls, expenses, photos, attendees, or host settings stream automatically to every open room tab via `/api/events/[slug]/stream`.
 
-4. **Ephemeral Lifecycle & Cleanup**
+4. **Host Controls & Ephemeral Lifecycle**
+   - **Host Controls Modal**: Edit event title, vibe, location, dates, expiry window, Offline Pact, or room PIN (`PATCH /api/events/[slug]`), remove guests cleanly (guarded against breaking shared expense balances), or trigger **"Wipe Room Now"** (`DELETE /api/events/[slug]`) to purge the room and notify connected tabs immediately.
    - Live ticking countdown banner showing exact remaining time until wipe.
    - CLI / cron cleanup command (`npm run expire-check`) that purges expired events, cascaded SQLite rows, and local photo directories cleanly.
 

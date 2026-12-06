@@ -4,6 +4,7 @@ import { eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { attendees, expenseParticipants, expenses } from "@/db/schema";
 import { requireWriteAccess } from "@/lib/api-helpers";
+import { publishRoomUpdate } from "@/lib/room-events";
 import { splitAmountEvenly } from "@/lib/settlement";
 
 export async function POST(
@@ -107,5 +108,6 @@ export async function POST(
     }
   });
 
+  publishRoomUpdate(auth.ctx.event.slug, "expense_updated");
   return NextResponse.json({ id: expenseId }, { status: 201 });
 }

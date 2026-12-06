@@ -6,6 +6,7 @@ import { itineraryItems, itineraryRsvps } from "@/db/schema";
 import { requireWriteAccess } from "@/lib/api-helpers";
 import { computeExpiresAt } from "@/lib/expiry";
 import { sanitizeHttpUrl } from "@/lib/room-data";
+import { publishRoomUpdate } from "@/lib/room-events";
 
 export async function POST(
   req: Request,
@@ -98,5 +99,6 @@ export async function POST(
       .run();
   });
 
+  publishRoomUpdate(auth.ctx.event.slug, "itinerary_updated");
   return NextResponse.json({ id: itemId }, { status: 201 });
 }

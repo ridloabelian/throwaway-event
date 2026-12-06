@@ -4,6 +4,7 @@ import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { pollOptions, polls, pollVotes } from "@/db/schema";
 import { requireWriteAccess } from "@/lib/api-helpers";
+import { publishRoomUpdate } from "@/lib/room-events";
 
 export async function POST(
   req: Request,
@@ -99,5 +100,6 @@ export async function POST(
     }
   });
 
+  publishRoomUpdate(auth.ctx.event.slug, "poll_updated");
   return NextResponse.json({ ok: true });
 }

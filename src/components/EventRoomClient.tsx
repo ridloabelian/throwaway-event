@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -11,17 +11,21 @@ import {
   KeyRound,
   LogOut,
   MapPin,
+  QrCode,
   Receipt,
+  Settings,
   Users,
   Vote,
 } from "lucide-react";
 import type { HydratedRoomData, PublicEventMeta } from "@/lib/room-data";
 import { CountdownBanner } from "./CountdownBanner";
 import { ExpensesModule } from "./ExpensesModule";
+import { HostSettingsModal } from "./HostSettingsModal";
 import { ItineraryModule } from "./ItineraryModule";
 import { JoinGate } from "./JoinGate";
 import { PhotosModule } from "./PhotosModule";
 import { PollsModule } from "./PollsModule";
+import { ShareRoomModal } from "./ShareRoomModal";
 
 type RoomViewState =
   | { mode: "locked"; event: PublicEventMeta }
@@ -29,6 +33,7 @@ type RoomViewState =
   | { mode: "expired"; title: string };
 
 type ModuleTab = "itinerary" | "polls" | "expenses" | "photos";
+type LiveSyncStatus = "connecting" | "live" | "reconnecting";
 
 export function EventRoomClient({
   initialState,
@@ -42,6 +47,9 @@ export function EventRoomClient({
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedPasskey, setCopiedPasskey] = useState(false);
   const [createdPasskey, setCreatedPasskey] = useState<string | null>(null);
+  const [showShareModal, setShowShareModal] = useState(false);
+  const [showHostSettings, setShowHostSettings] = useState(false);
+  const [liveStatus, setLiveStatus] = useState<LiveSyncStatus>("connecting");
 
   const eventMeta =
     state.mode === "open"
@@ -50,24 +58,32 @@ export function EventRoomClient({
         ? state.event
         : null;
 
+  const currentSlug = eventMeta?.slug ?? null;
+  const openSlug = state.mode === "open" ? state.room.event.slug : null;
+  const eventTitleRef = useRef(eventMeta?.title ?? "");
+  eventTitleRef.current = eventMeta?.title ?? eventTitleRef.current;
+
   useEffect(() => {
-    if (!justCreated || !eventMeta || typeof window === "undefined") return;
-    const saved = window.sessionStorage.getItem(`te_host_passkey_${eventMeta.slug}`);
+    if (!justCreated || !currentSlug || typeof window === "undefined") return;
+    const saved = window.sessionStorage.getItem(`te_host_passkey_${currentSlug}`);
     if (saved) {
       setCreatedPasskey(saved);
     }
-  }, [justCreated, eventMeta]);
+  }, [justCreated, currentSlug]);
 
   const refreshRoom = useCallback(async () => {
-    if (!eventMeta) return;
-    const res = await fetch(`/api/events/${eventMeta.slug}`, { cache: "no-store" });
-    if (res.status === 410) {
-      setState({ mode: "expired", title: eventMeta.title });
+    if (!currentSlug) return;
+    const res = await fetch(`/api/events/${currentSlug}`, { cache: "no-store" });
+    if (res.status === 410 || res.status === 404) {
+      setShowHostSettings(false);
+      setShowShareModal(false);
+      setState({ mode: "expired", title: eventTitleRef.current });
       return;
     }
     if (res.status === 401) {
       const data = (await res.json()) as { event?: PublicEventMeta };
       if (data.event) {
+        setShowHostSettings(false);
         setState({ mode: "locked", event: data.event });
       }
       return;
@@ -76,7 +92,70 @@ export function EventRoomClient({
       const room = (await res.json()) as HydratedRoomData;
       setState({ mode: "open", room });
     }
-  }, [eventMeta]);
+  }, [currentSlug]);
+
+  const refreshRoomRef = useRef(refreshRoom);
+  refreshRoomRef.current = refreshRoom;
+
+  useEffect(() => {
+    if (!openSlug || typeof EventSource === "undefined") {
+      return;
+    }
+
+    setLiveStatus("connecting");
+    const es = new EventSource(`/api/events/${openSlug}/stream`);
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleRefresh = () => {
+      if (debounceTimer !== null) {
+        clearTimeout(debounceTimer);
+      }
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        void refreshRoomRef.current();
+      }, 150);
+    };
+
+    es.addEventListener("connected", () => {
+      setLiveStatus("live");
+    });
+
+    es.addEventListener("update", (evt) => {
+      setLiveStatus("live");
+      try {
+        const payload = JSON.parse((evt as MessageEvent<string>).data) as { kind?: string };
+        if (payload.kind === "room_wiped") {
+          es.close();
+          setShowHostSettings(false);
+          setShowShareModal(false);
+          setState({ mode: "expired", title: eventTitleRef.current });
+          return;
+        }
+      } catch {
+        // Refresh room data if event payload cannot be parsed
+      }
+      scheduleRefresh();
+    });
+
+    es.onerror = () => {
+      setLiveStatus("reconnecting");
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void refreshRoomRef.current();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    return () => {
+      if (debounceTimer !== null) {
+        clearTimeout(debounceTimer);
+      }
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      es.close();
+    };
+  }, [openSlug]);
 
   async function handleLeave() {
     if (!eventMeta) return;
@@ -145,23 +224,67 @@ export function EventRoomClient({
           throwaway-event
         </Link>
 
-        <button
-          type="button"
-          onClick={() => void copyInviteLink()}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-[#D9CEBE] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#191715] transition hover:bg-[#FAF7F2]"
-        >
-          {copiedLink ? (
-            <>
-              <Check className="h-3.5 w-3.5 text-[#1E4635]" />
-              Link Copied!
-            </>
-          ) : (
-            <>
-              <Copy className="h-3.5 w-3.5 text-[#C85A32]" />
-              Copy Secret Link (/e/{event.slug})
-            </>
+        <div className="flex flex-wrap items-center gap-2">
+          {state.mode === "open" && (
+            <span
+              data-testid="live-sync-status"
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium ${
+                liveStatus === "live"
+                  ? "border-[#CFE0D5] bg-[#EAF2ED] text-[#1E4635]"
+                  : "border-[#E4DACB] bg-white text-[#645C52]"
+              }`}
+            >
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  liveStatus === "live" ? "bg-[#1E4635]" : "bg-[#C85A32]"
+                }`}
+              />
+              {liveStatus === "live"
+                ? "Live"
+                : liveStatus === "reconnecting"
+                  ? "Reconnecting…"
+                  : "Syncing…"}
+            </span>
           )}
-        </button>
+
+          <button
+            type="button"
+            onClick={() => setShowShareModal(true)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#D9CEBE] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#191715] transition hover:bg-[#FAF7F2]"
+          >
+            <QrCode className="h-3.5 w-3.5 text-[#1E4635]" />
+            QR &amp; Share
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void copyInviteLink()}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#D9CEBE] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#191715] transition hover:bg-[#FAF7F2]"
+          >
+            {copiedLink ? (
+              <>
+                <Check className="h-3.5 w-3.5 text-[#1E4635]" />
+                Link Copied!
+              </>
+            ) : (
+              <>
+                <Copy className="h-3.5 w-3.5 text-[#C85A32]" />
+                Copy Secret Link (/e/{event.slug})
+              </>
+            )}
+          </button>
+
+          {state.mode === "open" && state.room.viewer.isHost && (
+            <button
+              type="button"
+              onClick={() => setShowHostSettings(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#1E4635]/30 bg-[#EAF2ED] px-3.5 py-1.5 text-xs font-semibold text-[#1E4635] transition hover:bg-[#dceadf]"
+            >
+              <Settings className="h-3.5 w-3.5" />
+              Host Settings
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Host Creation Banner with One-Time Host Passkey */}
@@ -413,6 +536,29 @@ export function EventRoomClient({
             )}
           </section>
         </div>
+      )}
+
+      {showShareModal && (
+        <ShareRoomModal
+          slug={event.slug}
+          title={event.title}
+          hasPin={event.hasPin}
+          onClose={() => setShowShareModal(false)}
+        />
+      )}
+
+      {showHostSettings && state.mode === "open" && state.room.viewer.isHost && (
+        <HostSettingsModal
+          event={state.room.event}
+          attendees={state.room.attendees}
+          onClose={() => setShowHostSettings(false)}
+          onUpdated={refreshRoom}
+          onWiped={() => {
+            setShowHostSettings(false);
+            setShowShareModal(false);
+            setState({ mode: "expired", title: state.room.event.title });
+          }}
+        />
       )}
     </main>
   );

@@ -9,7 +9,14 @@ import { events } from "@/db/schema";
 import { generateScenePng } from "@/lib/demo-images";
 import { purgeExpiredEvents } from "@/lib/expiry";
 import { POST as createEvent } from "@/app/api/events/route";
-import { GET as getRoom } from "@/app/api/events/[slug]/route";
+import {
+  GET as getRoom,
+  PATCH as patchRoom,
+  DELETE as deleteRoom,
+} from "@/app/api/events/[slug]/route";
+import { DELETE as deleteAttendee } from "@/app/api/events/[slug]/attendees/[attendeeId]/route";
+import { GET as getRoomStream } from "@/app/api/events/[slug]/stream/route";
+import { GET as getItineraryIcs } from "@/app/api/events/[slug]/itinerary/ics/route";
 import { POST as joinRoom } from "@/app/api/events/[slug]/join/route";
 import { POST as createItinerary } from "@/app/api/events/[slug]/itinerary/route";
 import { POST as rsvpItinerary } from "@/app/api/events/[slug]/itinerary/[itemId]/rsvp/route";
@@ -19,6 +26,7 @@ import { POST as createExpense } from "@/app/api/events/[slug]/expenses/route";
 import { POST as uploadPhoto } from "@/app/api/events/[slug]/photos/route";
 import { GET as getPhoto } from "@/app/api/events/[slug]/photos/[photoId]/route";
 import { GET as downloadArchive } from "@/app/api/events/[slug]/photos/archive/route";
+import { getRoomSubscriberCount } from "@/lib/room-events";
 
 function extractCookiePair(res: Response): string {
   const setCookie = res.headers.get("set-cookie");
@@ -325,5 +333,398 @@ describe("throwaway-event API integration lifecycle", () => {
 
     const purgeRes = purgeExpiredEvents(Date.now());
     expect(purgeRes.purgedSlugs).toContain(slug);
+  });
+
+  it("supports host PATCH/PIN edits, attendee removal guard, .ics export, SSE live stream, and instant wipe", async () => {
+    const startDate = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+    const endDate = new Date(Date.now() + 4 * 86_400_000).toISOString().slice(0, 10);
+
+    // Create PIN-protected room
+    const createRes = await createEvent(
+      new Request("http://localhost:3000/api/events", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: "Redwood Retreat",
+          hostName: "Maya",
+          location: "Big Sur, CA",
+          startDate,
+          endDate,
+          pin: "4321",
+          expiryWindowDays: 7,
+          offlinePact: true,
+        }),
+      }),
+    );
+    expect(createRes.status).toBe(201);
+    const hostCookie = extractCookiePair(createRes);
+    const created = (await createRes.json()) as { slug: string; event: { id: string } };
+    const slug = created.slug;
+
+    // Join two guests: Alex (involved in expense) and Sam (no expenses)
+    const alexJoin = await joinRoom(
+      new Request(`http://localhost:3000/api/events/${slug}/join`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "Alex", pin: "4321" }),
+      }),
+      { params: Promise.resolve({ slug }) },
+    );
+    expect(alexJoin.status).toBe(200);
+    const alexCookie = extractCookiePair(alexJoin);
+    const alexData = (await alexJoin.json()) as { attendee: { id: string } };
+
+    const samJoin = await joinRoom(
+      new Request(`http://localhost:3000/api/events/${slug}/join`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "Sam", pin: "4321" }),
+      }),
+      { params: Promise.resolve({ slug }) },
+    );
+    expect(samJoin.status).toBe(200);
+    const samCookie = extractCookiePair(samJoin);
+    const samData = (await samJoin.json()) as { attendee: { id: string } };
+
+    // Guest is forbidden from PATCH event, DELETE attendee, and DELETE event
+    const guestPatch = await patchRoom(
+      new Request(`http://localhost:3000/api/events/${slug}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", cookie: alexCookie },
+        body: JSON.stringify({ title: "Hijacked" }),
+      }),
+      { params: Promise.resolve({ slug }) },
+    );
+    expect(guestPatch.status).toBe(403);
+
+    const guestDelAtt = await deleteAttendee(
+      new Request(`http://localhost:3000/api/events/${slug}/attendees/${samData.attendee.id}`, {
+        method: "DELETE",
+        headers: { cookie: alexCookie },
+      }),
+      { params: Promise.resolve({ slug, attendeeId: samData.attendee.id }) },
+    );
+    expect(guestDelAtt.status).toBe(403);
+
+    const guestWipe = await deleteRoom(
+      new Request(`http://localhost:3000/api/events/${slug}`, {
+        method: "DELETE",
+        headers: { cookie: alexCookie },
+      }),
+      { params: Promise.resolve({ slug }) },
+    );
+    expect(guestWipe.status).toBe(403);
+
+    // Demo room rejects PIN edit and instant wipe
+    const demoHostJoin = await joinRoom(
+      new Request("http://localhost:3000/api/events/big-sur-weekend/join", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ demoRole: "host" }),
+      }),
+      { params: Promise.resolve({ slug: "big-sur-weekend" }) },
+    );
+    expect(demoHostJoin.status).toBe(200);
+    const demoHostCookie = extractCookiePair(demoHostJoin);
+
+    const demoPinEdit = await patchRoom(
+      new Request("http://localhost:3000/api/events/big-sur-weekend", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", cookie: demoHostCookie },
+        body: JSON.stringify({ pin: "9999" }),
+      }),
+      { params: Promise.resolve({ slug: "big-sur-weekend" }) },
+    );
+    expect(demoPinEdit.status).toBe(403);
+
+    const demoWipe = await deleteRoom(
+      new Request("http://localhost:3000/api/events/big-sur-weekend", {
+        method: "DELETE",
+        headers: { cookie: demoHostCookie },
+      }),
+      { params: Promise.resolve({ slug: "big-sur-weekend" }) },
+    );
+    expect(demoWipe.status).toBe(403);
+
+    // Host PATCH validates invalid dates / past expiry
+    const badDatePatch = await patchRoom(
+      new Request(`http://localhost:3000/api/events/${slug}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", cookie: hostCookie },
+        body: JSON.stringify({ startDate: endDate, endDate: startDate }),
+      }),
+      { params: Promise.resolve({ slug }) },
+    );
+    expect(badDatePatch.status).toBe(400);
+
+    const pastExpiryPatch = await patchRoom(
+      new Request(`http://localhost:3000/api/events/${slug}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", cookie: hostCookie },
+        body: JSON.stringify({
+          startDate: "2020-01-01",
+          endDate: "2020-01-02",
+          expiryWindowDays: 1,
+        }),
+      }),
+      { params: Promise.resolve({ slug }) },
+    );
+    expect(pastExpiryPatch.status).toBe(400);
+
+    // Host PATCH updates metadata, expiry window, and removes PIN -> refreshes host cookie
+    const validPatch = await patchRoom(
+      new Request(`http://localhost:3000/api/events/${slug}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", cookie: hostCookie },
+        body: JSON.stringify({
+          title: "Redwood Coast Summit",
+          location: "Carmel, CA",
+          expiryWindowDays: 14,
+          offlinePact: false,
+          pin: null,
+        }),
+      }),
+      { params: Promise.resolve({ slug }) },
+    );
+    expect(validPatch.status).toBe(200);
+    const refreshedHostCookie = extractCookiePair(validPatch);
+    const patchedJson = (await validPatch.json()) as {
+      event: { title: string; hasPin: boolean; offlinePact: boolean; expiryWindowDays: number };
+    };
+    expect(patchedJson.event.title).toBe("Redwood Coast Summit");
+    expect(patchedJson.event.hasPin).toBe(false);
+    expect(patchedJson.event.offlinePact).toBe(false);
+    expect(patchedJson.event.expiryWindowDays).toBe(14);
+
+    // Open room now allows unauthenticated GET; re-adding PIN locks it again
+    const openGet = await getRoom(new Request(`http://localhost:3000/api/events/${slug}`), {
+      params: Promise.resolve({ slug }),
+    });
+    expect(openGet.status).toBe(200);
+
+    const rePinRes = await patchRoom(
+      new Request(`http://localhost:3000/api/events/${slug}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", cookie: refreshedHostCookie },
+        body: JSON.stringify({ pin: "9988" }),
+      }),
+      { params: Promise.resolve({ slug }) },
+    );
+    expect(rePinRes.status).toBe(200);
+
+    const lockedGet = await getRoom(new Request(`http://localhost:3000/api/events/${slug}`), {
+      params: Promise.resolve({ slug }),
+    });
+    expect(lockedGet.status).toBe(401);
+
+    // Attendee removal guard: Alex has a shared expense -> 409; Sam has none -> 200
+    const hostRoomRes = await getRoom(
+      new Request(`http://localhost:3000/api/events/${slug}`, {
+        headers: { cookie: refreshedHostCookie },
+      }),
+      { params: Promise.resolve({ slug }) },
+    );
+    const hostRoom = (await hostRoomRes.json()) as {
+      attendees: Array<{ id: string; isHost: boolean }>;
+    };
+    const hostId = hostRoom.attendees.find((a) => a.isHost)!.id;
+
+    const expRes = await createExpense(
+      new Request(`http://localhost:3000/api/events/${slug}/expenses`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", cookie: refreshedHostCookie },
+        body: JSON.stringify({
+          description: "Cabin groceries",
+          amountCents: 4000,
+          paidById: hostId,
+          participantIds: [hostId, alexData.attendee.id],
+        }),
+      }),
+      { params: Promise.resolve({ slug }) },
+    );
+    expect(expRes.status).toBe(201);
+
+    const removeHostRes = await deleteAttendee(
+      new Request(`http://localhost:3000/api/events/${slug}/attendees/${hostId}`, {
+        method: "DELETE",
+        headers: { cookie: refreshedHostCookie },
+      }),
+      { params: Promise.resolve({ slug, attendeeId: hostId }) },
+    );
+    expect(removeHostRes.status).toBe(400);
+
+    const removeAlexRes = await deleteAttendee(
+      new Request(`http://localhost:3000/api/events/${slug}/attendees/${alexData.attendee.id}`, {
+        method: "DELETE",
+        headers: { cookie: refreshedHostCookie },
+      }),
+      { params: Promise.resolve({ slug, attendeeId: alexData.attendee.id }) },
+    );
+    expect(removeAlexRes.status).toBe(409);
+
+    const removeSamRes = await deleteAttendee(
+      new Request(`http://localhost:3000/api/events/${slug}/attendees/${samData.attendee.id}`, {
+        method: "DELETE",
+        headers: { cookie: refreshedHostCookie },
+      }),
+      { params: Promise.resolve({ slug, attendeeId: samData.attendee.id }) },
+    );
+    expect(removeSamRes.status).toBe(200);
+
+    // Removed attendee's old session cookie is rejected on writes
+    const samWriteAfterRemoval = await createItinerary(
+      new Request(`http://localhost:3000/api/events/${slug}/itinerary`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", cookie: samCookie },
+        body: JSON.stringify({ title: "Sneaky activity", dayDate: startDate }),
+      }),
+      { params: Promise.resolve({ slug }) },
+    );
+    expect(samWriteAfterRemoval.status).toBe(401);
+
+    // Add two itinerary items and test .ics export + SSE stream
+    const unauthIcs = await getItineraryIcs(
+      new Request(`http://localhost:3000/api/events/${slug}/itinerary/ics`),
+      { params: Promise.resolve({ slug }) },
+    );
+    expect(unauthIcs.status).toBe(401);
+
+    const unauthStream = await getRoomStream(
+      new Request(`http://localhost:3000/api/events/${slug}/stream`),
+      { params: Promise.resolve({ slug }) },
+    );
+    expect(unauthStream.status).toBe(401);
+
+    const abortController = new AbortController();
+    const streamRes = await getRoomStream(
+      new Request(`http://localhost:3000/api/events/${slug}/stream`, {
+        headers: { cookie: alexCookie },
+        signal: abortController.signal,
+      }),
+      { params: Promise.resolve({ slug }) },
+    );
+    expect(streamRes.status).toBe(200);
+    expect(streamRes.headers.get("content-type")).toContain("text/event-stream");
+    expect(getRoomSubscriberCount(slug)).toBe(1);
+
+    const reader = streamRes.body!.getReader();
+    const decoder = new TextDecoder();
+    const firstChunk = await reader.read();
+    expect(decoder.decode(firstChunk.value)).toContain("event: connected");
+
+    const addIt1 = await createItinerary(
+      new Request(`http://localhost:3000/api/events/${slug}/itinerary`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", cookie: refreshedHostCookie },
+        body: JSON.stringify({
+          title: "Coastal Trail Walk",
+          dayDate: startDate,
+          timeLabel: "9:30 AM",
+          locationName: "Point Lobos",
+        }),
+      }),
+      { params: Promise.resolve({ slug }) },
+    );
+    expect(addIt1.status).toBe(201);
+    const { id: itemId1 } = (await addIt1.json()) as { id: string };
+
+    const updateChunk = await reader.read();
+    const updateText = decoder.decode(updateChunk.value);
+    expect(updateText).toContain("event: update");
+    expect(updateText).toContain("itinerary_updated");
+
+    abortController.abort();
+    await reader.cancel();
+    expect(getRoomSubscriberCount(slug)).toBe(0);
+
+    const addIt2 = await createItinerary(
+      new Request(`http://localhost:3000/api/events/${slug}/itinerary`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", cookie: refreshedHostCookie },
+        body: JSON.stringify({
+          title: "Sunset Bonfire",
+          dayDate: startDate,
+          timeLabel: "7:00 PM",
+        }),
+      }),
+      { params: Promise.resolve({ slug }) },
+    );
+    expect(addIt2.status).toBe(201);
+
+    const fullIcsRes = await getItineraryIcs(
+      new Request(`http://localhost:3000/api/events/${slug}/itinerary/ics`, {
+        headers: { cookie: alexCookie },
+      }),
+      { params: Promise.resolve({ slug }) },
+    );
+    expect(fullIcsRes.status).toBe(200);
+    expect(fullIcsRes.headers.get("content-type")).toContain("text/calendar");
+    const fullIcsText = await fullIcsRes.text();
+    expect(fullIcsText).toContain("BEGIN:VCALENDAR");
+    expect(fullIcsText).toContain("SUMMARY:Coastal Trail Walk");
+    expect(fullIcsText).toContain("SUMMARY:Sunset Bonfire");
+
+    const singleIcsRes = await getItineraryIcs(
+      new Request(`http://localhost:3000/api/events/${slug}/itinerary/ics?itemId=${itemId1}`, {
+        headers: { cookie: alexCookie },
+      }),
+      { params: Promise.resolve({ slug }) },
+    );
+    expect(singleIcsRes.status).toBe(200);
+    const singleIcsText = await singleIcsRes.text();
+    expect(singleIcsText).toContain("SUMMARY:Coastal Trail Walk");
+    expect(singleIcsText).not.toContain("SUMMARY:Sunset Bonfire");
+
+    const missingIcsRes = await getItineraryIcs(
+      new Request(`http://localhost:3000/api/events/${slug}/itinerary/ics?itemId=nonexistent`, {
+        headers: { cookie: alexCookie },
+      }),
+      { params: Promise.resolve({ slug }) },
+    );
+    expect(missingIcsRes.status).toBe(404);
+
+    // Upload a photo, then trigger instant Wipe Room Now -> disk + DB cleared
+    const pngBytes = generateScenePng(32, 32, {
+      topRgb: [10, 20, 30],
+      bottomRgb: [90, 60, 40],
+      accentRgb: [240, 200, 120],
+      sunXRatio: 0.5,
+      sunYRatio: 0.4,
+      horizonRatio: 0.7,
+    });
+    const photoForm = new FormData();
+    photoForm.append(
+      "file",
+      new File([new Uint8Array(pngBytes)], "wipe-check.png", { type: "image/png" }),
+    );
+    const upRes = await uploadPhoto(
+      new Request(`http://localhost:3000/api/events/${slug}/photos`, {
+        method: "POST",
+        headers: { cookie: alexCookie },
+        body: photoForm,
+      }),
+      { params: Promise.resolve({ slug }) },
+    );
+    expect(upRes.status).toBe(201);
+    const eventUploadDir = path.join(process.env.STORAGE_DIR!, created.event.id);
+    expect(fs.existsSync(eventUploadDir)).toBe(true);
+
+    const wipeRes = await deleteRoom(
+      new Request(`http://localhost:3000/api/events/${slug}`, {
+        method: "DELETE",
+        headers: { cookie: refreshedHostCookie },
+      }),
+      { params: Promise.resolve({ slug }) },
+    );
+    expect(wipeRes.status).toBe(200);
+    const wipeJson = (await wipeRes.json()) as { wiped: boolean; removedPhotoFiles: number };
+    expect(wipeJson.wiped).toBe(true);
+    expect(wipeJson.removedPhotoFiles).toBeGreaterThanOrEqual(1);
+    expect(fs.existsSync(eventUploadDir)).toBe(false);
+
+    const afterWipeGet = await getRoom(new Request(`http://localhost:3000/api/events/${slug}`), {
+      params: Promise.resolve({ slug }),
+    });
+    expect(afterWipeGet.status).toBe(404);
   });
 });

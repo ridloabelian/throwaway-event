@@ -12,6 +12,7 @@ import {
 } from "@/lib/auth";
 import { loadEventAccess } from "@/lib/event-access";
 import { pickAvatarColor } from "@/lib/room-data";
+import { publishRoomUpdate } from "@/lib/room-events";
 
 export async function POST(
   req: Request,
@@ -46,6 +47,7 @@ export async function POST(
     body.demoRole === "host" || body.demoRole === "guest" ? body.demoRole : null;
 
   let chosenAttendee = null as (typeof existingAttendees)[number] | null;
+  let createdAttendee = false;
 
   if (demoRole && event.isDemo) {
     chosenAttendee =
@@ -82,6 +84,7 @@ export async function POST(
         };
         db.insert(attendees).values(newHost).run();
         chosenAttendee = newHost;
+        createdAttendee = true;
       }
     } else {
       if (rawName.length < 1 || rawName.length > 40) {
@@ -123,8 +126,13 @@ export async function POST(
         };
         db.insert(attendees).values(newGuest).run();
         chosenAttendee = newGuest;
+        createdAttendee = true;
       }
     }
+  }
+
+  if (createdAttendee) {
+    publishRoomUpdate(event.slug, "attendee_joined");
   }
 
   const now = Date.now();

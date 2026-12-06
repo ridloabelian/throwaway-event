@@ -46,6 +46,13 @@ export interface PurgeResult {
   freedBytes: number;
 }
 
+export interface ImmediateWipeResult {
+  deleted: boolean;
+  slug: string | null;
+  removedPhotoFiles: number;
+  freedBytes: number;
+}
+
 /**
  * Deletes local photo files for a single event directory without deleting the event row itself.
  */
@@ -79,6 +86,66 @@ export function wipeEventStorage(eventId: string): { removedFiles: number; freed
   return { removedFiles, freedBytes };
 }
 
+function deleteEventRecordAndFiles(
+  db: ReturnType<typeof getDb>,
+  eventId: string,
+): { removedPhotoFiles: number; freedBytes: number } {
+  let removedPhotoFiles = 0;
+  let freedBytes = 0;
+
+  const eventPhotos = db
+    .select()
+    .from(photos)
+    .where(eq(photos.eventId, eventId))
+    .all();
+
+  for (const photo of eventPhotos) {
+    try {
+      const photoPath = resolveSafePhotoPath(photo.storageKey);
+      if (fs.existsSync(photoPath)) {
+        const stat = fs.statSync(photoPath);
+        freedBytes += stat.size;
+        fs.unlinkSync(photoPath);
+        removedPhotoFiles += 1;
+      }
+    } catch {
+      // Ignore individual file errors and continue cleaning directory
+    }
+  }
+
+  const dirCleanup = wipeEventStorage(eventId);
+  removedPhotoFiles += dirCleanup.removedFiles;
+  freedBytes += dirCleanup.freedBytes;
+
+  db.delete(events).where(eq(events.id, eventId)).run();
+
+  return { removedPhotoFiles, freedBytes };
+}
+
+/**
+ * Immediately wipes a single event row (cascading all child rows) and removes its local photo files.
+ */
+export function wipeEventImmediately(eventId: string): ImmediateWipeResult {
+  const db = getDb();
+  const ev = db.select().from(events).where(eq(events.id, eventId)).get();
+  if (!ev) {
+    return {
+      deleted: false,
+      slug: null,
+      removedPhotoFiles: 0,
+      freedBytes: 0,
+    };
+  }
+
+  const cleanup = deleteEventRecordAndFiles(db, ev.id);
+  return {
+    deleted: true,
+    slug: ev.slug,
+    removedPhotoFiles: cleanup.removedPhotoFiles,
+    freedBytes: cleanup.freedBytes,
+  };
+}
+
 /**
  * Purges all expired events from SQLite (cascading all child rows) and removes their local
  * photo files as well as any orphaned upload directories on disk.
@@ -96,31 +163,9 @@ export function purgeExpiredEvents(now = Date.now()): PurgeResult {
   const purgedSlugs: string[] = [];
 
   for (const ev of expiredEvents) {
-    const eventPhotos = db
-      .select()
-      .from(photos)
-      .where(eq(photos.eventId, ev.id))
-      .all();
-
-    for (const photo of eventPhotos) {
-      try {
-        const photoPath = resolveSafePhotoPath(photo.storageKey);
-        if (fs.existsSync(photoPath)) {
-          const stat = fs.statSync(photoPath);
-          freedBytes += stat.size;
-          fs.unlinkSync(photoPath);
-          removedPhotoFiles += 1;
-        }
-      } catch {
-        // Ignore individual file errors and continue cleaning directory
-      }
-    }
-
-    const dirCleanup = wipeEventStorage(ev.id);
-    removedPhotoFiles += dirCleanup.removedFiles;
-    freedBytes += dirCleanup.freedBytes;
-
-    db.delete(events).where(eq(events.id, ev.id)).run();
+    const cleanup = deleteEventRecordAndFiles(db, ev.id);
+    removedPhotoFiles += cleanup.removedPhotoFiles;
+    freedBytes += cleanup.freedBytes;
     purgedSlugs.push(ev.slug);
   }
 

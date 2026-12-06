@@ -4,6 +4,7 @@ import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { itineraryItems, itineraryRsvps } from "@/db/schema";
 import { requireWriteAccess } from "@/lib/api-helpers";
+import { publishRoomUpdate } from "@/lib/room-events";
 
 export async function POST(
   req: Request,
@@ -48,6 +49,7 @@ export async function POST(
         ),
       )
       .run();
+    publishRoomUpdate(auth.ctx.event.slug, "itinerary_updated");
     return NextResponse.json({ ok: true, status: null });
   }
 
@@ -66,5 +68,6 @@ export async function POST(
     })
     .run();
 
+  publishRoomUpdate(auth.ctx.event.slug, "itinerary_updated");
   return NextResponse.json({ ok: true, status });
 }

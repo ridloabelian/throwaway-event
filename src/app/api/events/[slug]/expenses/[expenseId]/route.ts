@@ -3,6 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { expenses } from "@/db/schema";
 import { requireWriteAccess } from "@/lib/api-helpers";
+import { publishRoomUpdate } from "@/lib/room-events";
 
 export async function DELETE(
   req: Request,
@@ -31,5 +32,6 @@ export async function DELETE(
   }
 
   db.delete(expenses).where(eq(expenses.id, expense.id)).run();
+  publishRoomUpdate(auth.ctx.event.slug, "expense_updated");
   return NextResponse.json({ ok: true });
 }

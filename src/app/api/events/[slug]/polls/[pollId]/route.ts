@@ -3,6 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { polls } from "@/db/schema";
 import { requireWriteAccess } from "@/lib/api-helpers";
+import { publishRoomUpdate } from "@/lib/room-events";
 
 export async function PATCH(
   req: Request,
@@ -39,6 +40,7 @@ export async function PATCH(
 
   const isClosed = typeof body.isClosed === "boolean" ? body.isClosed : !poll.isClosed;
   db.update(polls).set({ isClosed }).where(eq(polls.id, poll.id)).run();
+  publishRoomUpdate(auth.ctx.event.slug, "poll_updated");
 
   return NextResponse.json({ ok: true, isClosed });
 }
@@ -70,5 +72,6 @@ export async function DELETE(
   }
 
   db.delete(polls).where(eq(polls.id, poll.id)).run();
+  publishRoomUpdate(auth.ctx.event.slug, "poll_updated");
   return NextResponse.json({ ok: true });
 }

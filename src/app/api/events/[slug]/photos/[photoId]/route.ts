@@ -10,6 +10,7 @@ import {
 } from "@/lib/api-helpers";
 import { loadEventAccess } from "@/lib/event-access";
 import { resolveSafePhotoPath } from "@/lib/paths";
+import { publishRoomUpdate } from "@/lib/room-events";
 
 export async function GET(
   req: Request,
@@ -102,5 +103,6 @@ export async function DELETE(
   }
 
   db.delete(photos).where(eq(photos.id, photo.id)).run();
+  publishRoomUpdate(auth.ctx.event.slug, "photo_updated");
   return NextResponse.json({ ok: true });
 }

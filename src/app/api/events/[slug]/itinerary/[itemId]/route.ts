@@ -3,6 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { itineraryItems } from "@/db/schema";
 import { requireWriteAccess } from "@/lib/api-helpers";
+import { publishRoomUpdate } from "@/lib/room-events";
 
 export async function DELETE(
   req: Request,
@@ -31,5 +32,6 @@ export async function DELETE(
   }
 
   db.delete(itineraryItems).where(eq(itineraryItems.id, item.id)).run();
+  publishRoomUpdate(auth.ctx.event.slug, "itinerary_updated");
   return NextResponse.json({ ok: true });
 }

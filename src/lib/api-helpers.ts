@@ -62,3 +62,29 @@ export function requireWriteAccess(
     },
   };
 }
+
+/**
+ * Verifies that an event exists, is active (unexpired), and the request carries
+ * a valid signed session belonging to the event host.
+ */
+export function requireHostAccess(
+  req: Request,
+  slug: string,
+): { ok: true; ctx: AuthorizedWriteContext } | { ok: false; response: NextResponse } {
+  const auth = requireWriteAccess(req, slug);
+  if (!auth.ok) {
+    return auth;
+  }
+
+  if (!auth.ctx.isHost) {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { error: "Only the event host can perform this action." },
+        { status: 403 },
+      ),
+    };
+  }
+
+  return auth;
+}

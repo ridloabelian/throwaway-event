@@ -1,10 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Calendar,
+  CalendarPlus,
   Check,
   Clock,
+  Download,
   ExternalLink,
   HelpCircle,
   MapPin,
@@ -41,6 +43,12 @@ export function ItineraryModule({
   const [description, setDescription] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (dayDate < startDate || dayDate > endDate) {
+      setDayDate(startDate);
+    }
+  }, [dayDate, startDate, endDate]);
 
   const groupedDays = new Map<string, RoomItineraryItem[]>();
   for (const item of items) {
@@ -135,16 +143,27 @@ export function ItineraryModule({
           </p>
         </div>
 
-        {viewerId && (
-          <button
-            type="button"
-            onClick={() => setShowAdd((prev) => !prev)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[#1E4635] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#153326]"
+        <div className="flex flex-wrap items-center gap-2">
+          <a
+            href={`/api/events/${slug}/itinerary/ics`}
+            download={`${slug}-itinerary.ics`}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#D9CEBE] bg-white px-3.5 py-2 text-xs font-semibold text-[#191715] transition hover:bg-[#FAF7F2]"
           >
-            <Plus className="h-3.5 w-3.5" />
-            {showAdd ? "Cancel" : "Add Activity"}
-          </button>
-        )}
+            <Download className="h-3.5 w-3.5 text-[#C85A32]" />
+            Export .ics
+          </a>
+
+          {viewerId && (
+            <button
+              type="button"
+              onClick={() => setShowAdd((prev) => !prev)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#1E4635] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#153326]"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              {showAdd ? "Cancel" : "Add Activity"}
+            </button>
+          )}
+        </div>
       </div>
 
       {showAdd && (
@@ -337,6 +356,16 @@ export function ItineraryModule({
                             <HelpCircle className="h-3.5 w-3.5" />
                             Maybe ({maybeList.length})
                           </button>
+
+                          <a
+                            href={`/api/events/${slug}/itinerary/ics?itemId=${item.id}`}
+                            download
+                            aria-label={`Export ${item.title} to calendar`}
+                            title="Add to calendar (.ics)"
+                            className="rounded-xl border border-[#D9CEBE] bg-[#FAF7F2] p-1.5 text-[#645C52] transition hover:border-[#1E4635] hover:text-[#1E4635]"
+                          >
+                            <CalendarPlus className="h-4 w-4" />
+                          </a>
 
                           {canDelete && (
                             <button
